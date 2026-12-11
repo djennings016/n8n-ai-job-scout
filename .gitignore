@@ -1,0 +1,6 @@
+# Never commit your personal CV, resume rules, or generated handoff files
+files/
+*.local.json
+.env
+.DS_Store
+Thumbs.db

@@ -1,0 +1,1009 @@
+{
+  "name": "AI Job Scout (Multi-ATS + Rubric Scorer)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 6,10,14,18 * * *"
+            }
+          ]
+        }
+      },
+      "id": "70cbf477-3ac2-4fd8-9605-b5946554ead7",
+      "name": "Every 4 hours",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        144,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.ashbyhq.com/posting-api/job-board/cohere?includeCompensation=true",
+        "options": {}
+      },
+      "id": "e3a5df06-a096-4dd2-8637-7a0d493667fd",
+      "name": "Ashby Example",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        368,
+        -80
+      ],
+      "notes": "Example Ashby public job board API. Duplicate this node and swap the company slug in the URL to add more Ashby companies."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Example Workday scraper: fetch sitemap.xml, filter by title + location slug, extract JD from JSON-LD.\n// Swap the Workday sitemap URL and company name to monitor any Workday career site.\nconst targetTitles = /project manager|product manager|product owner|delivery manager|delivery lead|program manager|technical program manager|project coordinator/i;\nconst targetLocations = /canada|toronto|remote|united states|new york|san francisco/i;\n\nlet sitemapText = \"\";\ntry {\n  const resp = await this.helpers.httpRequest({\n    method: \"GET\",\n    url: \"https://thomsonreuters.wd5.myworkdayjobs.com/External_Career_Site/siteMap.xml\",\n    headers: { \"User-Agent\": \"Mozilla/5.0\" },\n    encoding: \"utf8\",\n    returnFullResponse: false,\n  });\n  sitemapText = typeof resp === \"string\" ? resp : String(resp);\n} catch (e) {\n  return [{ json: { jobs: [], error: e.message } }];\n}\n\nconst urlMatches = sitemapText.match(/<loc>(.*?)<\\/loc>/g) || [];\nconst urls = urlMatches.map(m => m.replace(/<\\/?loc>/g, \"\").trim());\n\nconst matching = urls.filter(url => {\n  const slug = decodeURIComponent(url).toLowerCase().replace(/[-_/+]+/g, ' ');\n  return targetTitles.test(slug) && targetLocations.test(slug);\n});\n\nconst jobs = [];\nfor (const url of matching) {\n  try {\n    const html = await this.helpers.httpRequest({\n      method: \"GET\",\n      url: url,\n      headers: { \"User-Agent\": \"Mozilla/5.0\" },\n      encoding: \"utf8\",\n      returnFullResponse: false,\n    });\n    const htmlText = typeof html === \"string\" ? html : String(html);\n\n    let jdText = \"\";\n    const descMatch = htmlText.match(/\"description\"\\s*:\\s*\"([\\s\\S]*?)\"\\s*[,}]/);\n    if (descMatch) {\n      jdText = descMatch[1]\n        .replace(/\\\\n/g, \"\\n\")\n        .replace(/\\\\\"/g, '\"')\n        .replace(/&amp;/g, \"&\")\n        .replace(/&lt;/g, \"<\")\n        .replace(/&gt;/g, \">\")\n        .replace(/&#39;/g, \"'\");\n    }\n\n    if (!jdText) {\n      const plain = htmlText.replace(/<[^>]+>/g, \" \").replace(/\\s+/g, \" \").trim();\n      const idx = plain.toLowerCase().indexOf(\"job description\");\n      if (idx > -1) jdText = plain.substring(idx, Math.min(idx + 8000, plain.length));\n    }\n\n    const parts = url.split(\"/\");\n    const lastPart = parts[parts.length - 1] || \"\";\n    const titleSlug = lastPart.replace(/_.*$/, \"\").replace(/-/g, \" \");\n\n    jobs.push({\n      title: titleSlug,\n      link: url,\n      text: jdText,\n      author: \"Thomson Reuters (Workday)\",\n      dateCreated: new Date().toISOString(),\n    });\n  } catch (e) {\n    jobs.push({ title: url.split('/').pop() || 'unknown', link: url, text: '', author: 'Thomson Reuters (Workday)', dateCreated: new Date().toISOString(), _fetchError: e.message });\n  }\n}\n\nreturn [{ json: { jobs } }];"
+      },
+      "name": "Workday Example",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        80
+      ],
+      "id": "597eea4a-9169-48b3-97d1-98cfe560f21f",
+      "notes": "Example Workday sitemap + JSON-LD job scraper."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Example Recruitee scraper: fetch public /api/offers endpoint, filter by title + country, strip HTML.\nconst targetTitles = /project manager|product manager|product owner|delivery manager|delivery lead|program manager|technical program manager|project coordinator/i;\nconst targetCountry = /CA|US/i;\n\nlet respData;\ntry {\n  const resp = await this.helpers.httpRequest({\n    method: \"GET\",\n    url: \"https://hardrockdigital.recruitee.com/api/offers\",\n    headers: { \"User-Agent\": \"Mozilla/5.0\" },\n    encoding: \"utf8\",\n    returnFullResponse: false,\n  });\n  respData = typeof resp === \"string\" ? JSON.parse(resp) : resp;\n} catch (e) {\n  return [{ json: { jobs: [] } }];\n}\n\nconst offers = (respData && respData.offers) || [];\nconst jobs = [];\n\nfor (const o of offers) {\n  const title = o.title || \"\";\n  const country = o.country_code || \"\";\n  if (!targetCountry.test(country)) continue;\n  if (!targetTitles.test(title)) continue;\n\n  const jdHtml = o.requirements || o.description || \"\";\n  const jdText = jdHtml.replace(/<[^>]+>/g, \" \").replace(/&amp;/g, \"&\").replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\").replace(/&#39;/g, \"'\").replace(/&nbsp;/g, \" \").replace(/\\s+/g, \" \").trim();\n\n  jobs.push({\n    title: title,\n    link: o.careers_apply_url || (\"https://hardrockdigital.recruitee.com/o/\" + (o.slug || \"\")),\n    text: jdText,\n    author: \"Hard Rock Digital (Recruitee)\",\n    dateCreated: o.created_at || new Date().toISOString(),\n  });\n}\n\nreturn [{ json: { jobs } }];"
+      },
+      "name": "Recruitee Example",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        240
+      ],
+      "id": "d278a86d-09cf-49c7-bb88-570c2e03b179",
+      "notes": "Example Recruitee public offers API scraper."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Example Taleo / SuccessFactors RSS scraper: fetch RSS feed, filter by title + location, fetch JD HTML.\nconst targetTitles = /project manager|product manager|product owner|delivery manager|delivery lead|program manager|technical program manager|project coordinator/i;\nconst targetLocations = /toronto|ottawa|waterloo|remote|canada/i;\n\nlet rssText = \"\";\ntry {\n  const resp = await this.helpers.httpRequest({\n    method: \"GET\",\n    url: \"https://jobs.scotiabank.com/services/rss/category/?catid=2298017\",\n    headers: { \"User-Agent\": \"Mozilla/5.0\" },\n    encoding: \"utf8\",\n    returnFullResponse: false,\n  });\n  rssText = typeof resp === \"string\" ? resp : String(resp);\n} catch (e) {\n  return [{ json: { jobs: [], error: e.message } }];\n}\n\nconst items = rssText.match(/<item>([\\s\\S]*?)<\\/item>/g) || [];\nconst jobs = [];\n\nfor (const itemXml of items) {\n  const titleMatch = itemXml.match(/<title><!\\[CDATA\\[(.*?)\\]\\]><\\/title>/);\n  const linkMatch = itemXml.match(/<link>(.*?)<\\/link>/);\n  if (!titleMatch || !linkMatch) continue;\n\n  const title = titleMatch[1].trim();\n  const link = linkMatch[1].replace(/&amp;/g, \"&\").trim();\n\n  if (!targetTitles.test(title)) continue;\n\n  const locMatch = title.match(/\\(([^()]+)\\)\\s*$/);\n  const location = locMatch ? locMatch[1] : title;\n  if (!targetLocations.test(location)) continue;\n\n  try {\n    const html = await this.helpers.httpRequest({\n      method: \"GET\",\n      url: link,\n      headers: { \"User-Agent\": \"Mozilla/5.0\" },\n      encoding: \"utf8\",\n      returnFullResponse: false,\n    });\n    const htmlText = typeof html === \"string\" ? html : String(html);\n\n    let jdText = \"\";\n    const descMatch = htmlText.match(/itemprop=\"description\"[^>]*>([\\s\\S]*?)<\\/(div|span)>/i)\n      || htmlText.match(/<span[^>]*class=\"jobdescription\"[^>]*>([\\s\\S]*?)<\\/span>/i)\n      || htmlText.match(/<div[^>]*class=\"jobdescription\"[^>]*>([\\s\\S]*?)<\\/div>/i)\n      || htmlText.match(/\"description\"\\s*:\\s*\"([\\s\\S]*?)\"\\s*[,}]/);\n    if (descMatch) {\n      jdText = descMatch[1].replace(/<[^>]+>/g, \" \").replace(/&amp;/g, \"&\").replace(/&lt;/g, \"<\").replace(/&gt;/g, \">\").replace(/&#39;/g, \"'\").replace(/&nbsp;/g, \" \").replace(/\\s+/g, \" \").trim();\n    }\n    if (!jdText) {\n      const stripped = htmlText.replace(/<(script|style|nav|header|footer)[\\s\\S]*?<\\/\\1>/gi, \"\").replace(/<[^>]+>/g, \" \").replace(/\\s+/g, \" \").trim();\n      jdText = stripped.substring(0, Math.min(8000, stripped.length));\n    }\n\n    const cleanTitle = title.replace(/\\s*\\([^)]*\\)\\s*$/, \"\").trim();\n\n    jobs.push({\n      title: cleanTitle,\n      link: link,\n      text: jdText,\n      author: \"Scotiabank (Taleo)\",\n      dateCreated: new Date().toISOString(),\n    });\n  } catch (e) {\n    // Skip failed fetches\n  }\n}\n\nreturn [{ json: { jobs } }];"
+      },
+      "name": "Taleo RSS Example",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        368,
+        400
+      ],
+      "id": "5923f59a-d9e3-4f2b-b432-d7d68f3e5bd3",
+      "notes": "Example Taleo / SuccessFactors RSS feed job scraper."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Scoring CV: keep what fit-scoring needs (profile, metrics, role fields, education, certs, skills); drop verbose bullets and private sections.\nfunction buildScoringCv(t) {\n  const parts = t.split(/^(?=## )/m);\n  const keep = [];\n  for (const p of parts) {\n    const h = (p.match(/^## (.+)$/m) || [])[1] || '';\n    if (!h) { keep.push(p); continue; }                 // front matter\n    if (/^(4|5|9|10|11|12)\\./.test(h)) continue;        // optional private/reference sections\n    if (/^3\\./.test(h)) keep.push(p.split('\\n').filter(l => !/^\\s*\\* /.test(l)).join('\\n')); // experience: headers/dates only\n    else keep.push(p);\n  }\n  return keep.join('');\n}\n\nconst fs = require('fs');\nconst dir = '/files/career';\nconst read = (name) => {\n  const p = `${dir}/${name}`;\n  const text = fs.readFileSync(p, 'utf8');\n  if (!text.trim()) throw new Error(`${name} is empty`);\n  return { text, mtime: fs.statSync(p).mtime.toISOString() };\n};\nconst fm = (t, key) => ((t.match(new RegExp(`^${key}:\\\\s*(.+)$`, 'm')) || [])[1] || 'unknown').trim();\n\nconst cv = read('cv_data.md');\nconst rules = read('generation_rules.md');\nconst stamp = `cv_data v${fm(cv.text, 'version')} (${fm(cv.text, 'last_updated')}, file saved ${cv.mtime}) / rules v${fm(rules.text, 'version')}`;\n\nreturn [{ json: { cvText: cv.text, scoringCv: buildScoringCv(cv.text), rulesText: rules.text, stamp } }];\n"
+      },
+      "name": "Load Sources",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        592,
+        160
+      ],
+      "id": "24fa6de8-bd4e-4b4a-bd2e-5f22f5c7dbb3",
+      "notes": "Reads your master CV (cv_data.md) and rules (generation_rules.md) from /files/career. Builds a compact CV copy for scoring."
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combine results from all ATS connectors, filter for target titles + locations, and normalize for the pipeline.\n// CUSTOMIZE these two regexes for your own target roles and geography:\nconst targetTitles = /project manager|product manager|product owner|delivery manager|delivery lead|program manager|technical program manager|project coordinator/i;\nconst targetLocations = /toronto|ottawa|waterloo|remote|canada|new york|san francisco/i;\n\nconst out = [];\n\n// 1. Ashby Example\nfor (const item of $('Ashby Example').first().json.jobs || []) {\n  const title = item.title || '';\n  const locText = [\n    item.location || '',\n    ...(Array.isArray(item.secondaryLocations) ? item.secondaryLocations.map(s => s.location || '') : []),\n    item.isRemote ? 'remote' : ''\n  ].join(' ');\n  if (!targetTitles.test(title)) continue;\n  if (!targetLocations.test(locText)) continue;\n  out.push({\n    json: {\n      title,\n      link: item.jobUrl || `https://jobs.ashbyhq.com/cohere/${item.id}`,\n      text: item.descriptionPlain || item.descriptionHtml || '',\n      author: 'Cohere (Ashby)',\n      dateCreated: item.publishedAt || new Date().toISOString(),\n    }\n  });\n}\n\n// 2. Workday, Recruitee, and Taleo connectors (already return { jobs: [...] })\nconst codeSources = [\n  { node: 'Workday Example', fallbackAuthor: 'Workday' },\n  { node: 'Recruitee Example', fallbackAuthor: 'Recruitee' },\n  { node: 'Taleo RSS Example', fallbackAuthor: 'Taleo' },\n];\n\nfor (const src of codeSources) {\n  const data = $(src.node).first().json;\n  if (data && Array.isArray(data.jobs)) {\n    for (const item of data.jobs) {\n      const title = item.title || '';\n      if (!targetTitles.test(title)) continue;\n      out.push({\n        json: {\n          title,\n          link: item.link || '',\n          text: item.text || '',\n          author: item.author || src.fallbackAuthor,\n          dateCreated: item.dateCreated || new Date().toISOString(),\n        }\n      });\n    }\n  }\n}\n\nreturn out;\n"
+      },
+      "id": "aa9d2204-b713-4aab-880b-0e22e16523df",
+      "name": "Parse Search Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        816,
+        160
+      ],
+      "notes": "Merges jobs from all ATS sources and applies title/location filters."
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Archive jobs",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "name": "Get Existing Links",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1040,
+        160
+      ],
+      "id": "bc6c903f-edf8-4a0b-b7f0-a02d0de11600",
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Reads the 'Archive jobs' tab so previously archived jobs are not processed again."
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Sheet1"
+        },
+        "options": {}
+      },
+      "name": "Get Sheet1 Links",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        1248,
+        160
+      ],
+      "id": "d5f9cfc4-81c8-46bf-8ec7-35090299a007",
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "notes": "Reads the 'Sheet1' tab so jobs already logged are not processed again."
+    },
+    {
+      "parameters": {
+        "jsCode": "const idOf = (l) => (String(l).match(/(\\d{8,})(?:[/?#]|$)/) || [])[1] || String(l).trim();\nconst existing = new Set(\n  [...$('Get Existing Links').all(), ...$('Get Sheet1 Links').all()]\n    .map(i => idOf(i.json.Link || ''))\n    .filter(Boolean)\n);\nconst seen = new Set();\nconst out = [];\nfor (const item of $('Parse Search Results').all()) {\n  const j = item.json;\n  const link = String(j.link || '').trim();\n  const jid = idOf(link);\n  if (!link || existing.has(jid) || seen.has(jid)) continue;\n  seen.add(jid);\n  out.push({ json: {\n    title: j.title || 'Untitled',\n    link,\n    author: j.author || 'ATS',\n    dateCreated: j.isoDate || j.dateCreated || new Date().toISOString(),\n    text: j.text || '',\n  }});\n}\nreturn out;\n"
+      },
+      "name": "Filter New Jobs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        160
+      ],
+      "id": "827910df-7bb9-439d-b1c4-44d4b2c063c9",
+      "notes": "Deduplicates jobs against both Sheet1 and Archive jobs."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// ATS APIs return clean text - pass through from Filter New Jobs\nconst job = $('Filter New Jobs').item.json;\nconst text = $json.text || job.text || '';\nreturn { json: { ...job, text } };\n"
+      },
+      "id": "b70cb1f7-e8f9-41ed-9dc1-bba26c369c93",
+      "name": "HTML to Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1680,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a6001214-82bb-4734-bd96-48c903b790bb",
+              "leftValue": "={{ $json.text }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Has JD Text?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1904,
+        160
+      ],
+      "id": "24169584-9631-4691-96a4-ebbc28c0f935",
+      "notes": "Checks the page gave readable text. If empty, the job goes to Log Error."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model: \"deepseek/deepseek-v4-flash\", messages: [{role: \"system\", content: \"Extract facts from the job posting. Return ONLY a JSON object with these keys: company (string), title (string), location (string), work_arrangement (remote, hybrid, onsite or unknown), seniority (string), years_required (string or null), salary (string or null), required_skills (array of short phrases copied verbatim from the posting), preferred_skills (array, same rule), responsibilities (array, max 6, one line each), domain (one of ai_enterprise, fintech_bank, gaming_igaming, other_tech, other), key_phrases (array, max 10, verbatim phrases the posting repeats or emphasizes), required_languages_other_than_english (array of languages other than English that the posting requires or marks essential or mandatory; do not list assets, nice to have or preferred languages; if the posting is written in a language other than English include that language; empty array if none), software_or_digital_role (true or false: true if the role manages software, IT, data, digital product or business systems work; false for construction, trades, civil, mechanical, manufacturing or other physical-project roles), application_extras (object: cover_letter_required, true or false, true if the posting asks for a cover letter, letter of intent or motivation letter with the application; application_questions, array of verbatim questions the posting says applicants must answer; other_requirements, array of any other application materials it asks for such as portfolio, writing sample or references; omit the whole key if the posting says nothing about application materials). Do not add anything that is not in the posting. No marketing language.\"}, {role: \"user\", content: $('HTML to Text').item.json.text}], temperature: 0.1}) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 500
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Extract JD",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2128,
+        112
+      ],
+      "id": "de4f9da2-12ed-46d6-9fba-9edfbb7b4824",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Fast LLM call via OpenRouter that extracts structured facts: company, skills, languages required, software/digital role flag."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const job = $('HTML to Text').item.json;\nconst raw = $json.choices?.[0]?.message?.content || '';\nlet jd = null;\ntry { jd = JSON.parse(raw.replace(/```json|```/gi, '').trim()); } catch (e) {\n  const m = raw.match(/\\{[\\s\\S]*\\}/);\n  if (m) { try { jd = JSON.parse(m[0]); } catch (e2) {} }\n}\nif (!jd || typeof jd !== 'object') jd = { parse_failed: true };\nconst cvText = $('Load Sources').first().json.scoringCv;\nif (!cvText) throw new Error('scoringCv is empty: check Load Sources');\n\n// Fast skip rules (zero score, skip paid scoring call): mandatory non-English language or non-digital role.\nconst langs = Array.isArray(jd.required_languages_other_than_english) ? jd.required_languages_other_than_english.filter(Boolean) : [];\nconst notDigital = jd.software_or_digital_role === false || String(jd.software_or_digital_role).toLowerCase() === 'false';\nconst reasons = [];\nif (langs.length) reasons.push(`Required language other than English: ${langs.join(', ')}`);\nif (notDigital) reasons.push('Not a software, IT, data or digital delivery role');\nconst skipReason = reasons.join('; ');\n\nconst list = (a) => (Array.isArray(a) && a.length ? a.map(x => `- ${x}`).join('\\n') : '');\nconst analysis = jd.parse_failed\n  ? (raw || 'Extraction returned no content')\n  : [\n      `**Company:** ${jd.company ?? 'Unknown'}`,\n      `**Role:** ${jd.title ?? job.title}`,\n      `**Location:** ${jd.location ?? 'Unknown'} (${jd.work_arrangement ?? 'unknown'})`,\n      `**Seniority:** ${jd.seniority ?? 'Unknown'}${jd.years_required ? ` | Years required: ${jd.years_required}` : ''}${jd.salary ? ` | Salary: ${jd.salary}` : ''}`,\n      '',\n      '**Required skills:**',\n      list(jd.required_skills),\n      '',\n      '**Preferred skills:**',\n      list(jd.preferred_skills),\n      '',\n      '**Responsibilities:**',\n      list(jd.responsibilities),\n    ].join('\\n');\n\nreturn { json: {\n  jobTitle: job.title,\n  jobLink: job.link,\n  jobBoard: job.author,\n  dateCreated: job.dateCreated,\n  jdText: job.text,\n  jd,\n  analysis,\n  cvText,\n  skipReason,\n}};\n"
+      },
+      "name": "Prepare Scoring",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2352,
+        112
+      ],
+      "id": "531086be-1f6f-43ac-a353-dfc3c5a6587d",
+      "notes": "Builds a readable summary and flags disqualifying postings before running the scoring LLM."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "4dd34bb1-0e19-492a-884a-49b0e5e6c248",
+              "leftValue": "={{ $json.skipReason }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "empty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Needs scoring?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2560,
+        112
+      ],
+      "id": "324e54b1-39e0-4837-9a09-a3cc0698895f",
+      "notes": "True proceeds to rubric scoring. False skips scoring and logs score 0 with the reason."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://openrouter.ai/api/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model: \"deepseek/deepseek-v4-flash\", temperature: 0.1, response_format: { type: \"json_object\" }, messages: [{role: \"system\", content: \"You are a strict job-fit screener. Judge how a recruiter would assess this CV against this job. Use only facts stated in the CV. Never invent experience, metrics, tools, or credentials. Give no credit for claims the CV does not state.\\n\\nCANDIDATE TARGETS (CUSTOMIZE FOR YOUR OWN SEARCH): 1 Project Manager, 2 Senior Project Manager, 3 Product Owner, 4 Product Manager (mid-level), 5 Delivery Manager, 6 Technical Program Manager. Roles outside these targets or mismatched in seniority (e.g., Director/VP or entry-level intern) should be capped at 60.\\n\\nCOMPENSATION & SENIORITY POLICY (CUSTOMIZE): Do not penalize slight overqualification if the role aligns with the candidate's target titles. If a stated salary range tops out below the candidate's minimum target (update your minimum floor here if desired), flag it as a gap.\\n\\nNO LENIENCY ON REQUIREMENTS: Missing language, licences, certifications, tools, domain, and any numeric threshold (years of experience, team size, budget, program duration) are real gaps, even if the candidate is otherwise strong.\\n\\nPROCESS (follow in order):\\n1. List every requirement from the job analysis. Mark each REQUIRED or PREFERRED. Treat must, minimum, and required wording as REQUIRED, and preferred, asset, and nice-to-have wording as PREFERRED.\\n2. Rate each requirement MET (direct evidence in the CV), PARTIAL (adjacent or weaker evidence), or NOT_MET (no evidence). Cite the evidence in under 20 words.\\n3. For numeric requirements, compute the CV's actual figure from role dates. Ignore any self-stated \\\"years of experience\\\". Count only roles in the same discipline as the requirement. Count co-ops and internships at half. Show the arithmetic.\\n4. Score: required_pct = (MET + 0.5 x PARTIAL) / total REQUIRED. preferred_pct the same for PREFERRED. base = 70 x required_pct + 30 x preferred_pct.\\n5. Apply caps: any REQUIRED rated NOT_MET caps the score at 74. Two or more REQUIRED NOT_MET, or a numeric threshold missed by more than 25 percent, caps it at 64. The target-role cap of 60 still applies.\\n\\nCALIBRATION: 90-100 only if every REQUIRED item is MET with direct evidence and most PREFERRED items are MET. 80-89: all REQUIRED met, minor preferred gaps. 70-79: one REQUIRED PARTIAL. 60-69: one REQUIRED NOT_MET or several PARTIAL. Below 60: multiple required gaps or a non-target role. Scores above 85 are rare.\\n\\nReturn JSON with keys in this order: requirement_checks (array of {requirement, level, rating, evidence, arithmetic}), required_pct, preferred_pct, caps_applied (array), missing_must_haves (array), key_evidence, unique_value, growth_area, seniority_fit, score (integer 0-100, written last).\"}, {role: \"user\", content: \"JOB DESCRIPTION AND ANALYSIS: \" + $('Prepare Scoring').item.json.analysis + \" --- CANDIDATE CV: \" + $('Prepare Scoring').item.json.cvText}]}) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "name": "Score Match",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2784,
+        48
+      ],
+      "id": "b90b1be4-b489-4542-bbb3-49ed87e7f612",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000,
+      "notes": "Evidence-based rubric scorer (0-100) against your CV. Customize target roles and compensation rules in the system prompt."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const prep = $json.skipReason !== undefined ? $json : $('Prepare Scoring').item.json;\nif (prep.skipReason) {\n  return { json: { jobTitle: prep.jobTitle, rawTitle: prep.rawTitle || prep.jobTitle, jobId: prep.jobId || '', jobLink: prep.jobLink, jobBoard: prep.jobBoard, dateCreated: prep.dateCreated, analysis: prep.analysis, jdText: prep.jdText, jd: prep.jd, score: 0, growthArea: '', evaluation: `Skipped, not scored: ${prep.skipReason}` } };\n}\nconst raw = $json.choices?.[0]?.message?.content ?? '';\n// Handle both closed <think>...</think> and orphaned </think> tags from reasoning models\nconst cleaned = raw.replace(/<think>[\\s\\S]*?<\\/think>/gi, '').split('</think>').pop().replace(/```json|```/gi, '').trim();\nlet p = null;\ntry { p = JSON.parse(cleaned); } catch (e) {\n  const m = cleaned.match(/\\{[\\s\\S]*\\}/);\n  if (m) { try { p = JSON.parse(m[0]); } catch (e2) {} }\n}\nlet score = Number(p?.score);\nif (!Number.isFinite(score)) {\n  const m = raw.match(/score\"?\\s*[:=]\\s*(\\d{1,3})/i);\n  score = m ? Number(m[1]) : null;\n}\nif (score !== null) score = Math.max(0, Math.min(100, Math.round(score)));\nconst missing = Array.isArray(p?.missing_must_haves) ? p.missing_must_haves.join('; ') : '';\n\nlet reqSummary = '';\nif (Array.isArray(p?.requirement_checks) && p.requirement_checks.length) {\n  const lines = p.requirement_checks.map(r => {\n    const req = (r.requirement || '').slice(0, 60);\n    const lvl = r.level || '?';\n    const rating = r.rating || '?';\n    const ev = (r.evidence || '').slice(0, 80);\n    const ar = r.arithmetic ? ' | ' + String(r.arithmetic).slice(0, 60) : '';\n    return `  [${lvl}] ${req}: ${rating} - ${ev}${ar}`;\n  });\n  reqSummary = '\\n\\nRequirement checks:\\n' + lines.join('\\n');\n}\n\nconst caps = Array.isArray(p?.caps_applied) && p.caps_applied.length ? p.caps_applied.join('; ') : '';\nconst evaluation = p\n  ? [\n      `Required: ${p.required_pct ?? ''} | Preferred: ${p.preferred_pct ?? ''}${caps ? ` | Caps: ${caps}` : ''}`,\n      `Evidence: ${p.key_evidence ?? ''}`,\n      `Unique value: ${p.unique_value ?? ''}`,\n      `Growth area: ${p.growth_area ?? ''}`,\n      missing ? `Missing must-haves: ${missing}` : null,\n      p.seniority_fit ? `Seniority fit: ${p.seniority_fit}` : null,\n      reqSummary,\n    ].filter(Boolean).join('\\n')\n  : `PARSE FAILED. Raw output: ${raw.slice(0, 1500)}`;\nreturn { json: {\n  jobTitle: prep.jobTitle, rawTitle: prep.rawTitle || prep.jobTitle, jobId: prep.jobId || '',\n  jobLink: prep.jobLink, jobBoard: prep.jobBoard, dateCreated: prep.dateCreated,\n  analysis: prep.analysis, jdText: prep.jdText, jd: prep.jd, score, growthArea: p?.growth_area ?? '',\n  evaluation,\n}};"
+      },
+      "name": "Parse Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3008,
+        112
+      ],
+      "id": "b4379302-c1ab-4175-bed5-669faf8a0558",
+      "notes": "Parses the rubric JSON, handles reasoning tags, and formats a Discord-friendly evaluation summary."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "YOUR_GOOGLE_SHEET_ID"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Sheet1",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Job Title": "={{ $json.jobTitle }}",
+            "Link": "={{ $json.jobLink }}",
+            "Description": "={{ $json.analysis }}",
+            "Date": "={{ $json.dateCreated }}",
+            "Job Board": "={{ $json.jobBoard }}",
+            "Candidate Score": "={{ $json.evaluation }}",
+            "Extracted Score": "={{ $json.score }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Job Title",
+              "displayName": "Job Title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Link",
+              "displayName": "Link",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Description",
+              "displayName": "Description",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Job Board",
+              "displayName": "Job Board",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Candidate Score",
+              "displayName": "Candidate Score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Extracted Score",
+              "displayName": "Extracted Score",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "Status",
+              "displayName": "Status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "name": "Add to Sheet",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        3232,
+        112
+      ],
+      "id": "dfe15616-e935-431d-ab41-0f9100ed40be",
+      "notes": "Appends one row per job to Sheet1: title, link, extracted analysis, date, board, evaluation, and numeric score."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "c59bd089-fb5b-4a1b-8b16-afe5f8254687",
+              "leftValue": "={{ Number($('Parse Results').item.json.score ?? -1) }}",
+              "rightValue": 90,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "Unicorn?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3456,
+        112
+      ],
+      "id": "078aa948-4ff3-43cc-99ea-ea40c349552e",
+      "notes": "90+ = exceptional fit regardless of geography. True sends a Unicorn Discord alert + saves handoff markdown."
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=🦄 **Unicorn ({{ $('Parse Results').item.json.score }})** — {{ $('Parse Results').item.json.jd.location || 'location unknown' }} ({{ $('Parse Results').item.json.jd.work_arrangement || 'arrangement unknown' }})\n{{ $('Parse Results').item.json.jobTitle }}\n{{ ($('Parse Results').item.json.evaluation || '').slice(0, 1200) }}\n{{ $('Parse Results').item.json.jobLink }}",
+        "options": {}
+      },
+      "name": "Discord Unicorn Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        3712,
+        -16
+      ],
+      "id": "f9aea2a8-ac89-477e-9d75-3a86882a62cc",
+      "notes": "Leads with location + work arrangement so relocation/remote fit is immediately visible."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "921c4bfd-027c-49c6-9c1f-ec51f8e1b491",
+              "leftValue": "={{ Number($('Parse Results').item.json.score ?? -1) >= 70 && (/toronto|gta|ottawa|waterloo|new york|san francisco|london/i.test((($('Parse Results').item.json.jd || {}).location) || '') || (($('Parse Results').item.json.jd || {}).work_arrangement) === 'remote') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "In Area or Remote?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3680,
+        240
+      ],
+      "id": "aeca14c8-958e-4a21-b569-b7f0c66d88ad",
+      "notes": "Geography gate for 70-89 matches: customize the city regex for your local area. Remote roles always pass."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "60beacdc-20f8-41e0-ac76-c122d16220b9",
+              "leftValue": "={{ Number($('Parse Results').item.json.score ?? -1) }}",
+              "rightValue": 70,
+              "operator": {
+                "type": "number",
+                "operation": "gte"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "name": "High Match?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        3904,
+        176
+      ],
+      "id": "91838c75-9b20-4b79-889c-4672e67a5fe2",
+      "notes": "70+ local/remote jobs trigger a Discord alert and write a Markdown handoff file."
+    },
+    {
+      "parameters": {
+        "authentication": "webhook",
+        "content": "=🎯 **High Match ({{ $('Parse Results').item.json.score }})** — {{ $('Parse Results').item.json.jobTitle }}\n{{ ($('Parse Results').item.json.evaluation || '').slice(0, 1400) }}\n{{ $('Parse Results').item.json.jobLink }}",
+        "options": {}
+      },
+      "id": "d8b9e6a4-02c3-4f89-8e3b-9c2a5d8f3b02",
+      "name": "Discord High Match Alert",
+      "type": "n8n-nodes-base.discord",
+      "typeVersion": 2,
+      "position": [
+        4144,
+        80
+      ],
+      "notes": "Posts 70+ local/remote matches to Discord."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const fs = require('fs');\nconst p = $('Parse Results').item.json;\nconst dir = '/files/applications/handoff';\nfs.mkdirSync(dir, { recursive: true });\nconst date = new Date().toISOString().slice(0, 10);\nconst slug = (s, n) => String(s).replace(/[^a-zA-Z0-9]+/g, '-').replace(/^-|-$/g, '').toLowerCase().slice(0, n);\nconst base = [date, 's' + (p.score ?? 'na'), slug(p.jd && p.jd.company || 'unknown', 25), slug(p.rawTitle || p.jobTitle, 35), p.jobId ? String(p.jobId).slice(-6) : ''].filter(Boolean).join('-');\nconst body = [\n  `# ${p.jobTitle}`,\n  ``,\n  `- Link: ${p.jobLink}`,\n  `- Score: ${p.score}`,\n  `- Generated: ${new Date().toISOString()}`,\n  `- Board: ${p.jobBoard || ''}`,\n  ``,\n  `## Scoring rationale`,\n  p.evaluation || '',\n  ``,\n  `## Posting analysis (extracted)`,\n  p.analysis || '',\n  ``,\n  `## Structured JD`,\n  '```json',\n  JSON.stringify(p.jd || {}, null, 2),\n  '```',\n  ``,\n  `## Raw posting`,\n  p.jdText || '',\n].join('\\n');\nfs.writeFileSync(`${dir}/${base}.md`, body + '\\n');\nreturn { json: { handoffFile: `${base}.md`, score: p.score, jobTitle: p.jobTitle } };"
+      },
+      "name": "Save Handoff",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4144,
+        224
+      ],
+      "id": "e241bf9e-e0dd-41dc-8b07-8fb760f0fcc3",
+      "notes": "Writes score, rationale, extracted analysis, structured JD, and raw posting to /files/applications/handoff/*.md for downstream resume/cover letter drafting."
+    },
+    {
+      "parameters": {},
+      "name": "Low Score (Skip)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        4144,
+        368
+      ],
+      "id": "96446bcd-49ae-47f0-9c2a-a7fa8b00f6b3",
+      "notes": "Jobs below 70 or outside target geography end here (still logged in Google Sheets)."
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "Errors"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "Date": "={{ $now.toISO() }}",
+            "Node": "={{ $prevNode.name }}",
+            "Error": "={{ [($json.jobTitle || $json.title || \"\"), ($json.jobLink || $json.link || \"\"), String($json.message || $json.errorMessage || (typeof $json.error === \"string\" ? $json.error : $json.error?.message) || $json.fetchError || \"Unknown error\")].filter(Boolean).join(\" | \").substring(0, 5000) }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "Date",
+              "displayName": "Date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Node",
+              "displayName": "Node",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "Error",
+              "displayName": "Error",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "name": "Log Error",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        2352,
+        400
+      ],
+      "id": "3107eee1-e082-4837-be0c-84c6bc53132c",
+      "notes": "Logs empty JDs or API failures to the 'Errors' tab in Google Sheets."
+    }
+  ],
+  "connections": {
+    "Every 4 hours": {
+      "main": [
+        [
+          {
+            "node": "Ashby Example",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ashby Example": {
+      "main": [
+        [
+          {
+            "node": "Workday Example",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Workday Example": {
+      "main": [
+        [
+          {
+            "node": "Recruitee Example",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Recruitee Example": {
+      "main": [
+        [
+          {
+            "node": "Taleo RSS Example",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Taleo RSS Example": {
+      "main": [
+        [
+          {
+            "node": "Load Sources",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Sources": {
+      "main": [
+        [
+          {
+            "node": "Parse Search Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Search Results": {
+      "main": [
+        [
+          {
+            "node": "Get Existing Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Existing Links": {
+      "main": [
+        [
+          {
+            "node": "Get Sheet1 Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Sheet1 Links": {
+      "main": [
+        [
+          {
+            "node": "Filter New Jobs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Filter New Jobs": {
+      "main": [
+        [
+          {
+            "node": "HTML to Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTML to Text": {
+      "main": [
+        [
+          {
+            "node": "Has JD Text?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has JD Text?": {
+      "main": [
+        [
+          {
+            "node": "Extract JD",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract JD": {
+      "main": [
+        [
+          {
+            "node": "Prepare Scoring",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Scoring": {
+      "main": [
+        [
+          {
+            "node": "Needs scoring?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs scoring?": {
+      "main": [
+        [
+          {
+            "node": "Score Match",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Match": {
+      "main": [
+        [
+          {
+            "node": "Parse Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Results": {
+      "main": [
+        [
+          {
+            "node": "Add to Sheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add to Sheet": {
+      "main": [
+        [
+          {
+            "node": "Unicorn?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Unicorn?": {
+      "main": [
+        [
+          {
+            "node": "Discord Unicorn Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "In Area or Remote?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "In Area or Remote?": {
+      "main": [
+        [
+          {
+            "node": "High Match?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Low Score (Skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "High Match?": {
+      "main": [
+        [
+          {
+            "node": "Discord High Match Alert",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Save Handoff",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Low Score (Skip)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "meta": {}
+}
